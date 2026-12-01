@@ -20,7 +20,7 @@ namespace HoofprintHorseFair;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ee.starmoto.hoofprinthorsefair";
-    public const string Version = "0.9.0";
+    public const string Version = "0.9.1";
     internal static ManualLogSource L;
     internal static ConfigEntry<string> ServerUrl, PlayerId;
     internal static ConfigEntry<bool> Enabled;
@@ -62,28 +62,13 @@ static class Patches
     [HarmonyPostfix, HarmonyPatch(typeof(Ferry), nameof(Ferry.UpdateUi))]
     static void FerryUi(Ferry __instance)
     {
-        try { Window.FerryButton(__instance); } catch (Exception e) { Plugin.L.LogError("horse fair button: " + e); }
+        try { Window.FerryOpened(__instance); } catch (Exception e) { Plugin.L.LogError("horse fair button: " + e); }
     }
 
-    // diagnostics: does the game's export ask its question, and where does the question window go?
-    [HarmonyPrefix, HarmonyPatch(typeof(Ferry), nameof(Ferry.ExportHorseDialog))]
-    static void ExportAsked(HorseData __0)
+    [HarmonyPostfix, HarmonyPatch(typeof(Ferry), nameof(Ferry.OnEnable))]
+    static void FerryOpened(Ferry __instance)
     {
-        try { Plugin.L.LogInfo($"horse fair: the game asks to export {__0?.name} (fair window open: {Window.IsOpen})"); } catch { }
-    }
-
-    [HarmonyPostfix, HarmonyPatch(typeof(NotificationManager), nameof(NotificationManager.ShowConfirmationDialog))]
-    static void DialogShown(Notification __result)
-    {
-        try
-        {
-            if (__result == null) { Plugin.L.LogInfo("horse fair: the game's question window: none"); return; }
-            var c = __result.GetComponentInParent<Canvas>();
-            string path = __result.name;
-            for (var t = __result.transform.parent; t != null; t = t.parent) path = t.name + "/" + path;
-            Plugin.L.LogInfo($"horse fair: the game's question window at {path} (canvas '{c?.rootCanvas?.name}' order {c?.rootCanvas?.sortingOrder}, active {__result.gameObject.activeInHierarchy})");
-        }
-        catch (Exception e) { Plugin.L.LogWarning("horse fair: dialog log: " + e.Message); }
+        try { Window.FerryOpened(__instance); } catch (Exception e) { Plugin.L.LogError("horse fair button: " + e); }
     }
 
     [HarmonyPostfix, HarmonyPatch(typeof(Ferry), nameof(Ferry.OnDisable))]
@@ -334,10 +319,14 @@ static class Fair
         });
     }
 
-    /// <summary>A file from the server (null when it can't be loaded). Runs off the game's thread.</summary>
+    static readonly System.Threading.SemaphoreSlim downloads = new(3);
+
+    /// <summary>A file from the server (null when it can't be loaded). Runs off the game's thread, at most 3 at once.</summary>
     public static async Task<byte[]> Download(string path)
     {
+        await downloads.WaitAsync();
         try { return await http.GetByteArrayAsync(Url(path)); } catch { return null; }
+        finally { downloads.Release(); }
     }
 
     public static void List(Action<List<FairHorse>, string> done) => Get("/api/fair", (text, err) =>
@@ -351,10 +340,11 @@ static class Fair
         catch (Exception e) { done(null, "the fair's answer was not understood: " + e.Message); }
     });
 
-    public static void Mine(Action<List<MyListing>> done) => Post("/api/fair/mine", Who(), (root, err) =>
+    public static void Mine(Action<List<MyListing>, string> done) => Post("/api/fair/mine", Who(), (root, err) =>
     {
-        try { done(root == null ? new() : JsonSerializer.Deserialize<List<MyListing>>(root.Value.GetProperty("horses").GetRawText())); }
-        catch { done(new()); }
+        if (root == null) { done(new(), err ?? "no answer from the Horse Fair"); return; }
+        try { done(JsonSerializer.Deserialize<List<MyListing>>(root.Value.GetProperty("horses").GetRawText()), null); }
+        catch (Exception e) { done(new(), "the fair's answer was not understood: " + e.Message); }
     });
 
     /// <summary>Sends an exported horse to the fair. On success its files move out of the ferry folder.</summary>

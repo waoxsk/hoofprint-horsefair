@@ -23,6 +23,7 @@ static class Window
     static bool selling;
     static readonly Dictionary<string, Texture2D> pictures = new();
     static readonly Dictionary<string, List<RawImage>> waiting = new();
+    static readonly HashSet<string> loading = new();         // pictures on their way (one load per picture)
 
     static readonly Color PaperColor = new(0.99f, 0.96f, 0.89f), Ink = new(0.17f, 0.13f, 0.11f), Muted = new(0.45f, 0.40f, 0.35f),
         Orange = new(0.88f, 0.54f, 0.17f), Blue = new(0.20f, 0.33f, 0.45f), Green = new(0.18f, 0.44f, 0.12f), Red = new(0.63f, 0.27f, 0.12f),
@@ -108,7 +109,18 @@ static class Window
     }
 
     static bool dumped, foundLogged;
-    static float nextTry;
+    static float nextTry, lookUntil = -1;
+    static Ferry lookFerry;
+
+    /// <summary>The game opened (or refreshed) the ferry: put our button there now, and keep looking for 3 seconds in
+    /// case its screens are still switching on. Nothing runs anywhere else in the game.</summary>
+    public static void FerryOpened(Ferry ferry)
+    {
+        if (ferry == null || made != null) return;
+        lookFerry = ferry;
+        lookUntil = Time.unscaledTime + 3f;
+        FerryButton(ferry);
+    }
     static GameObject made;
     static Canvas host;
 
@@ -329,18 +341,18 @@ static class Window
         UnityEngine.Object.Destroy(root);
         root = null; confirm = null; searchBox = null; searchRow = null; clearButton = null; content = null;
         foreach (var t in pictures.Values) if (t != null) UnityEngine.Object.Destroy(t);
-        pictures.Clear(); waiting.Clear();
+        pictures.Clear(); waiting.Clear(); loading.Clear();
     }
 
     public static void Tick()
     {
         SearchTick();
-        // the ferry's screens switch on after UpdateUi: look again now and then while a ferry is in the scene
-        if (Time.unscaledTime >= nextTry)
+        // only while the ferry is opening (its screens switch on a moment later): look for the Export button a few times
+        if (lookUntil > 0)
         {
-            nextTry = Time.unscaledTime + 1f;
-            var f = UnityEngine.Object.FindAnyObjectByType<Ferry>();
-            if (f != null) FerryButton(f);
+            float now = Time.unscaledTime;
+            if (made != null || now > lookUntil) lookUntil = -1;
+            else if (now >= nextTry && lookFerry != null) { nextTry = now + 0.5f; FerryButton(lookFerry); }
         }
         if (root == null || !root.activeSelf) return;
         var kb = UnityEngine.InputSystem.Keyboard.current;
@@ -394,21 +406,21 @@ static class Window
         raw.color = new Color(1, 1, 1, 0);
         raw.raycastTarget = false;
         if (pictures.TryGetValue(key, out var tex) && tex != null) { raw.texture = tex; raw.color = Color.white; return raw; }
-        bool first = !waiting.ContainsKey(key);
         if (!waiting.TryGetValue(key, out var l)) waiting[key] = l = new List<RawImage>();
         l.Add(raw);
-        if (first)
+        if (loading.Add(key))
             Task.Run(async () =>
             {
                 (int w, int h, byte[] rgba) img = default;
                 for (int attempt = 0; attempt < 3 && img.rgba == null; attempt++)
                 {
                     if (attempt > 0) await Task.Delay(1500);      // a busy moment: try again
-                    try { var b = await load(); if (b != null) img = Png.Decode(b, key); } catch { }
+                    try { var b = await load(); if (b != null) img = Thumb(Png.Decode(b, key), 240); } catch { }
                 }
                 Runner.Main(() =>
                 {
-                    if (img.rgba == null || root == null) return;
+                    loading.Remove(key);
+                    if (img.rgba == null || root == null || pictures.ContainsKey(key)) return;
                     var t = Png.ToTexture(img.w, img.h, img.rgba, "fair-" + key);
                     pictures[key] = t;
                     if (waiting.TryGetValue(key, out var ls))
@@ -417,6 +429,30 @@ static class Window
                 });
             });
         return raw;
+    }
+
+    /// <summary>A picture made small for its frame (worker thread): an 800×600 horse becomes 240×180 – about 20 times
+    /// less memory. Box filter, so the lines stay smooth.</summary>
+    static (int w, int h, byte[] rgba) Thumb((int w, int h, byte[] rgba) img, int maxW)
+    {
+        if (img.rgba == null || img.w <= maxW) return img;
+        int f = (img.w + maxW - 1) / maxW;
+        int w = img.w / f, h = img.h / f;
+        var o = new byte[w * h * 4];
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int r = 0, g = 0, b = 0, a = 0;
+                for (int dy = 0; dy < f; dy++)
+                {
+                    int row = ((y * f + dy) * img.w + x * f) * 4;
+                    for (int dx = 0; dx < f; dx++, row += 4)
+                    { r += img.rgba[row]; g += img.rgba[row + 1]; b += img.rgba[row + 2]; a += img.rgba[row + 3]; }
+                }
+                int n = f * f, i = (y * w + x) * 4;
+                o[i] = (byte)(r / n); o[i + 1] = (byte)(g / n); o[i + 2] = (byte)(b / n); o[i + 3] = (byte)(a / n);
+            }
+        return (w, h, o);
     }
 
     // ---------------------------------------------------------------- buying
@@ -661,9 +697,17 @@ static class Window
         h2.margin = new Vector4(6, 12, 0, 0);
         h2.text = "Your horses at the fair";
         status.text = "";
-        Fair.Mine(list =>
+        Fair.Mine((list, err) =>
         {
             if (root == null || !selling) return;
+            if (err != null)
+            {
+                var r = Row(60);
+                var t = Text(r, "Error", Vector2.zero, Vector2.one, 24, Red);
+                t.margin = new Vector4(18, 14, 18, 10);
+                t.text = "Couldn't reach the Horse Fair: " + Esc(err);
+                return;
+            }
             if (list.Count == 0)
             {
                 var r = Row(60);
