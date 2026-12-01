@@ -1,0 +1,20 @@
+# build output
+bin/
+obj/
+# release downloads (published on Nexus and the website) and unpacked copies
+*.zip
+release/old/
+release/*/
+!release/web/
+# local test files
+test/
+test-background/
+pdf-sample/
+art-unused/
+*.bak
+*.bak-*
+server/
+__pycache__/
+*.pyc
+*.jpg
+!release/*.jpg

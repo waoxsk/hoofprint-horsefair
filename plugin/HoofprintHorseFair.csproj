@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.9.0</Version>
+    <Product>Hoofprint Horse Fair</Product>
+    <Description>International Horse Fair for Horses of Hoofprint Bay</Description>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>HoofprintHorseFair</AssemblyName>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <GameDir>$(HOME)/.local/share/Steam/steamapps/common/HorsesOfHoofprintBay</GameDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(GameDir)/BepInEx/core/BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/core/BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/core/0Harmony.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/core/Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/Il2Cppmscorlib.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.TextRenderingModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/Unity.InputSystem.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/AK.Wwise.Unity.API.WwiseTypes.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/AK.Wwise.Unity.API.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.ScreenCaptureModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.Physics2DModule.dll" Private="false" />
+    <Reference Include="$(GameDir)/BepInEx/interop/UnityEngine.PhysicsModule.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="CopyToGame" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameDir)/BepInEx/plugins/HoofprintHorseFair" />
+  </Target>
+  <ItemGroup>
+    <Reference Include="$(GameDir)/BepInEx/interop/Il2CppSystem.dll" Private="false" Condition="Exists('$(GameDir)/BepInEx/interop/Il2CppSystem.dll')" />
+  </ItemGroup>
+</Project>
+
