@@ -18,3 +18,5 @@ __pycache__/
 *.pyc
 *.jpg
 !release/*.jpg
+folder_name/
+release/
