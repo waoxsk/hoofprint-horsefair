@@ -20,7 +20,7 @@ namespace HoofprintHorseFair;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ee.starmoto.hoofprinthorsefair";
-    public const string Version = "0.9.1";
+    public const string Version = "0.9.2";
     internal static ManualLogSource L;
     internal static ConfigEntry<string> ServerUrl, PlayerId;
     internal static ConfigEntry<bool> Enabled;

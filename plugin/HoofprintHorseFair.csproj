@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>0.9.1</Version>
+    <Version>0.9.2</Version>
     <Product>Hoofprint Horse Fair</Product>
     <Description>International Horse Fair for Horses of Hoofprint Bay</Description>
     <TargetFramework>net6.0</TargetFramework>

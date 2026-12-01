@@ -472,7 +472,8 @@ static class Window
         {
             if (root == null || selling) return;
             if (err != null) { status.text = "<color=#a0461e>" + err + "</color>"; return; }
-            buyList = list.Where(h => !Fair.State.Received.Contains(h.uuid) && !Fair.State.Sent.ContainsKey(h.uuid)).ToList();
+            // own horses are known by their fair code (the fair gives every horse a new id of its own)
+            buyList = list.Where(h => !Fair.State.Received.Contains(h.uuid) && !Fair.State.Sent.ContainsValue(h.id)).ToList();
             RenderBuy();
         });
     }
