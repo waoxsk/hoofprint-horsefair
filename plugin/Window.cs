@@ -319,11 +319,15 @@ static class Window
         Show(false);
     }
 
+    public static bool IsOpen => root != null && root.activeSelf;
+
     public static void Close()
     {
         if (root == null) return;
-        root.SetActive(false);
-        if (confirm != null) { UnityEngine.Object.Destroy(confirm); confirm = null; }
+        // removed completely (not just hidden), so nothing of it can stand in front of the game's own windows
+        try { EventSystem.current?.SetSelectedGameObject(null); } catch { }
+        UnityEngine.Object.Destroy(root);
+        root = null; confirm = null; searchBox = null; searchRow = null; clearButton = null; content = null;
         foreach (var t in pictures.Values) if (t != null) UnityEngine.Object.Destroy(t);
         pictures.Clear(); waiting.Clear();
     }
@@ -633,7 +637,7 @@ static class Window
         var ht = Text(head, "Head", Vector2.zero, Vector2.one, 30, Ink, true);
         ht.margin = new Vector4(6, 12, 0, 0);
         ht.text = "Your exported horses";
-        if (mine.Count == 0)
+        if (mine.Count == 0 && Fair.ExportedNotReady().Count == 0)
         {
             var r = Row(90);
             var t = Text(r, "None", Vector2.zero, Vector2.one, 24, Muted);
@@ -643,6 +647,14 @@ static class Window
                      "details file when it starts the next time: if a horse is missing here, restart the game.)</size>";
         }
         foreach (var h in mine) SellRow(h);
+        foreach (var name in Fair.ExportedNotReady())
+        {
+            var r = Row(84);
+            var t = Text(r, "NotReady", Vector2.zero, Vector2.one, 24, Ink);
+            t.margin = new Vector4(18, 12, 18, 10);
+            t.text = $"<b>{Esc(name)}</b>   <color=#6f655b>exported just now – the game finishes this horse's file when it starts " +
+                     "the next time. <b>Restart the game</b>, then you can send it to the fair.</color>";
+        }
 
         var head2 = Row(56, new Color(0, 0, 0, 0));
         var h2 = Text(head2, "Head2", Vector2.zero, Vector2.one, 30, Ink, true);

@@ -65,6 +65,27 @@ static class Patches
         try { Window.FerryButton(__instance); } catch (Exception e) { Plugin.L.LogError("horse fair button: " + e); }
     }
 
+    // diagnostics: does the game's export ask its question, and where does the question window go?
+    [HarmonyPrefix, HarmonyPatch(typeof(Ferry), nameof(Ferry.ExportHorseDialog))]
+    static void ExportAsked(HorseData __0)
+    {
+        try { Plugin.L.LogInfo($"horse fair: the game asks to export {__0?.name} (fair window open: {Window.IsOpen})"); } catch { }
+    }
+
+    [HarmonyPostfix, HarmonyPatch(typeof(NotificationManager), nameof(NotificationManager.ShowConfirmationDialog))]
+    static void DialogShown(Notification __result)
+    {
+        try
+        {
+            if (__result == null) { Plugin.L.LogInfo("horse fair: the game's question window: none"); return; }
+            var c = __result.GetComponentInParent<Canvas>();
+            string path = __result.name;
+            for (var t = __result.transform.parent; t != null; t = t.parent) path = t.name + "/" + path;
+            Plugin.L.LogInfo($"horse fair: the game's question window at {path} (canvas '{c?.rootCanvas?.name}' order {c?.rootCanvas?.sortingOrder}, active {__result.gameObject.activeInHierarchy})");
+        }
+        catch (Exception e) { Plugin.L.LogWarning("horse fair: dialog log: " + e.Message); }
+    }
+
     [HarmonyPostfix, HarmonyPatch(typeof(Ferry), nameof(Ferry.OnDisable))]
     static void FerryClosed()
     {
@@ -231,6 +252,32 @@ static class Fair
             if (File.Exists(f)) File.Move(f, Path.Combine(away, Path.GetFileName(f)), true);
         Reload();
         Plugin.L.LogInfo($"horse fair: {h.Name} removed from the ferry");
+    }
+
+    /// <summary>Horses exported this session: the game saved the picture, but writes the details file only when it
+    /// starts the next time. Their names come from the game's list of exported horses.</summary>
+    public static List<string> ExportedNotReady()
+    {
+        var list = new List<string>();
+        var dir = HorsesDir();
+        if (!Directory.Exists(dir)) return list;
+        foreach (var png in Directory.GetFiles(dir, "*.png"))
+        {
+            if (File.Exists(Path.ChangeExtension(png, ".json"))) continue;
+            var uuid = Path.GetFileNameWithoutExtension(png);
+            if (State.Received.Contains(uuid) || State.Sent.ContainsKey(uuid)) continue;
+            string name = null;
+            try
+            {
+                var all = DataManager.i?.exportedHorses;
+                if (all != null)
+                    for (int i = 0; i < all.Count; i++)
+                        if (all[i]?.horseData?.uuid == uuid) { name = all[i].horseData.name; break; }
+            }
+            catch { }
+            list.Add(name ?? "A horse you exported");
+        }
+        return list;
     }
 
     static string FarmId()
@@ -454,6 +501,22 @@ static class Fair
     static void Reload()
     {
         try { DataManager.i?.LoadExportedHorses(); } catch (Exception e) { Plugin.L.LogWarning("horse fair: reload: " + e.Message); }
-        try { UnityEngine.Object.FindAnyObjectByType<Ferry>()?.UpdateUi(); } catch { }
+        var ferry = UnityEngine.Object.FindAnyObjectByType<Ferry>();
+        // the ferry's stalls are filled when the ferry opens: fill them again with the game's (new) list and redraw
+        try
+        {
+            var sel = ferry?.uiHorseSelectionFerryStable;
+            var all = DataManager.i?.exportedHorses;
+            if (sel != null && all != null && sel.horseDatas != null)
+            {
+                sel.horseDatas.Clear();
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i]?.horseData != null) sel.horseDatas.Add(all[i].horseData);
+                sel.UpdateData();
+                Plugin.L.LogInfo($"horse fair: ferry stalls redrawn ({sel.horseDatas.Count} horses)");
+            }
+        }
+        catch (Exception e) { Plugin.L.LogWarning("horse fair: redrawing the ferry: " + e.Message); }
+        try { ferry?.UpdateUi(); } catch { }
     }
 }
