@@ -20,10 +20,12 @@ namespace HoofprintHorseFair;
 public class Plugin : BasePlugin
 {
     public const string Guid = "ee.starmoto.hoofprinthorsefair";
-    public const string Version = "0.9.2";
+    public const string Version = "0.11.0";
     internal static ManualLogSource L;
     internal static ConfigEntry<string> ServerUrl, PlayerId;
     internal static ConfigEntry<bool> Enabled;
+    internal static ConfigEntry<int> ExportFee, ImportFee;
+    internal static ConfigEntry<string> JournalKey;
 
     public override void Load()
     {
@@ -33,8 +35,18 @@ public class Plugin : BasePlugin
         PlayerId = Config.Bind("General", "PlayerId", "", "Random secret ID of this install (made automatically, do not share)");
         if (string.IsNullOrWhiteSpace(PlayerId.Value))
             PlayerId.Value = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        ExportFee = Config.Bind("Fees", "ExportFeePercent", 5, new ConfigDescription(
+            "Fee when you send a horse to the Horse Fair, in % of its value (0 = no fee). Only for the fair, not for the game's own export.",
+            new AcceptableValueRange<int>(0, 100)));
+        ImportFee = Config.Bind("Fees", "ImportFeePercent", 10, new ConfigDescription(
+            "Fee when you buy a horse from the Horse Fair at the ferry, in % of its value, on top of its price (0 = no fee).",
+            new AcceptableValueRange<int>(0, 100)));
+        JournalKey = Config.Bind("General", "ChallengeKey", "F11",
+            "Key that shows / hides your Horse Fair challenges (F1-F12). F2-F6, F9 and F10 are used by other mods, F7 and F8 by the game.");
         AddComponent<Runner>();
-        new Harmony(Guid).PatchAll(typeof(Patches));
+        var harmony = new Harmony(Guid);
+        harmony.PatchAll(typeof(Patches));
+        harmony.PatchAll(typeof(Challenges.Hooks));
         L.LogInfo($"Hoofprint Horse Fair v{Version} loaded");
     }
 }
@@ -53,6 +65,7 @@ public class Runner : MonoBehaviour
             try { a(); } catch (Exception e) { Plugin.L.LogError("horse fair: " + e); }
         }
         try { Window.Tick(); } catch (Exception e) { Plugin.L.LogError("horse fair window: " + e); }
+        try { Journal.Tick(); } catch (Exception e) { Plugin.L.LogError("horse fair journal: " + e); }
     }
 }
 
@@ -76,6 +89,16 @@ static class Patches
     {
         try { Window.Close(); } catch { }
     }
+
+    // the game's own Export / Import: nothing of the fair may stay in front of its windows and dialogs
+    [HarmonyPrefix, HarmonyPatch(typeof(Ferry), nameof(Ferry.OpenExportHorse))]
+    static void ExportOpens() { try { Window.CloseAll("export"); } catch { } }
+
+    [HarmonyPrefix, HarmonyPatch(typeof(Ferry), nameof(Ferry.OpenImportHorse))]
+    static void ImportOpens() { try { Window.CloseAll("import"); } catch { } }
+
+    [HarmonyPrefix, HarmonyPatch(typeof(Ferry), nameof(Ferry.ExportHorseDialog))]
+    static void ExportDialog() { try { Window.CloseAll("export dialog"); } catch { } }
 }
 
 /// <summary>One horse at the fair, as the server lists it.</summary>
@@ -99,6 +122,23 @@ public class FairHorse
     public int takes { get; set; }
     public int? price { get; set; }
     public int created { get; set; }
+    public FairRescue rescue { get; set; }
+    /// <summary>Coat packs from the Paint the Bay mod (names), when the horse has some.</summary>
+    public List<string> paint { get; set; }
+    /// <summary>The seller's story and challenge (both optional).</summary>
+    public string story { get; set; }
+    public ChallengeSpec challenge { get; set; }
+    public int chal_done { get; set; }
+    public int chal_failed { get; set; }
+}
+
+/// <summary>The horse's rescue story (Hoofprint Rescue Horses), when it has one.</summary>
+public class FairRescue
+{
+    public string origin { get; set; }
+    public string title { get; set; }
+    public bool rescued { get; set; }
+    public string by { get; set; }
 }
 
 public class MyListing
@@ -122,6 +162,15 @@ public class FairState
 {
     public Dictionary<string, string> Sent { get; set; } = new();     // horse uuid -> fair id
     public List<string> Received { get; set; } = new();               // horse uuids taken from the fair
+    public Dictionary<string, Pending> Pending { get; set; } = new();  // taken, not bought yet: what comes with it
+    public Dictionary<string, Draft> Drafts { get; set; } = new();     // own horse uuid -> story and challenge written for it
+}
+
+/// <summary>What the seller wrote for an exported horse (kept, also after sending: Take back brings it back).</summary>
+public class Draft
+{
+    public string Story { get; set; }
+    public ChallengeSpec Spec { get; set; }
 }
 
 static class Fair
@@ -151,6 +200,27 @@ static class Fair
     }
 
     static string ModDir => Path.Combine(SavesRoot(), "Mods", "HoofprintHorseFair");
+
+    /// <summary>Text from other players as plain text: no rich-text tags (shown as ‹ ›).</summary>
+    public static string Plain(string s) => (s ?? "").Replace("<", "‹").Replace(">", "›");
+
+    /// <summary>Writes a file so a crash or a full disk can't leave half a file: a new file first, then swapped in
+    /// (the old one is kept as .bak).</summary>
+    public static void WriteSafely(string path, string text)
+    {
+        var tmp = path + ".new";
+        File.WriteAllText(tmp, text);
+        if (File.Exists(path)) File.Replace(tmp, path, path + ".bak");
+        else File.Move(tmp, path);
+    }
+
+    /// <summary>A file that couldn't be read is kept aside (not overwritten by an empty one).</summary>
+    public static void KeepBroken(string path)
+    {
+        try { if (File.Exists(path)) File.Copy(path, path + ".broken-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), true); } catch { }
+    }
+    public static string ModDirPublic => ModDir;
+    public static void SaveStatePublic() => SaveState();
     /// <summary>Horses at the fair are kept here, so they are not at the seller's ferry at the same time.</summary>
     static string AwayDir => Path.Combine(ModDir, "at-the-fair");
 
@@ -163,9 +233,18 @@ static class Fair
             {
                 var f = Path.Combine(ModDir, "state.json");
                 state = File.Exists(f) ? JsonSerializer.Deserialize<FairState>(File.ReadAllText(f)) : null;
+                if (state == null && File.Exists(f + ".bak")) state = JsonSerializer.Deserialize<FairState>(File.ReadAllText(f + ".bak"));
             }
-            catch (Exception e) { Plugin.L.LogWarning("horse fair state: " + e.Message); }
-            return state ??= new FairState();
+            catch (Exception e)
+            {
+                Plugin.L.LogWarning("horse fair state: " + e.Message);
+                KeepBroken(Path.Combine(ModDir, "state.json"));
+                try { state = JsonSerializer.Deserialize<FairState>(File.ReadAllText(Path.Combine(ModDir, "state.json.bak"))); } catch { }
+            }
+            state ??= new FairState();
+            state.Pending ??= new();
+            state.Drafts ??= new();
+            return state;
         }
     }
 
@@ -174,7 +253,7 @@ static class Fair
         try
         {
             Directory.CreateDirectory(ModDir);
-            File.WriteAllText(Path.Combine(ModDir, "state.json"), JsonSerializer.Serialize(State, new JsonSerializerOptions { WriteIndented = true }));
+            WriteSafely(Path.Combine(ModDir, "state.json"), JsonSerializer.Serialize(State, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch (Exception e) { Plugin.L.LogWarning("horse fair state: " + e.Message); }
     }
@@ -235,6 +314,21 @@ static class Fair
         Directory.CreateDirectory(away);
         foreach (var f in new[] { h.Json, h.Png })
             if (File.Exists(f)) File.Move(f, Path.Combine(away, Path.GetFileName(f)), true);
+        // not taken any more: the horse shows up at the fair again (taking it again doesn't count as a new take)
+        State.Received.Remove(h.Uuid);
+        State.Pending.Remove(h.Uuid);
+        SaveState();
+        try { File.Delete(Path.Combine(SavesRoot(), "Mods", "HoofprintRescue", "incoming", h.Uuid + ".json")); } catch { }
+        // the ferry may still show it (selected, Buy button active): close its horse details and forget it in the game too
+        try
+        {
+            var all = DataManager.i?.exportedHorses;
+            if (all != null)
+                for (int i = all.Count - 1; i >= 0; i--)
+                    if (all[i]?.horseData?.uuid == h.Uuid) all.RemoveAt(i);
+        }
+        catch (Exception e) { Plugin.L.LogWarning("horse fair: forgetting the horse: " + e.Message); }
+        try { UnityEngine.Object.FindAnyObjectByType<Ferry>()?.CloseBuyHorseDetails(); } catch { }
         Reload();
         Plugin.L.LogInfo($"horse fair: {h.Name} removed from the ferry");
     }
@@ -260,7 +354,7 @@ static class Fair
                         if (all[i]?.horseData?.uuid == uuid) { name = all[i].horseData.name; break; }
             }
             catch { }
-            list.Add(name ?? "A horse you exported");
+            list.Add(name ?? Tr.T("sell.unnamed", "A horse you exported"));
         }
         return list;
     }
@@ -280,7 +374,13 @@ static class Fair
         ["farm"] = DataManager.i?.data?.yardName ?? "",
         ["mod_version"] = Plugin.Version,
         ["game_version"] = Application.version,
+        ["lang"] = Language(),
     };
+
+    static string Language()
+    {
+        try { return (Lang.gs("LanguageKey") ?? "").Trim(); } catch { return ""; }
+    }
 
     static string Url(string path) => Plugin.ServerUrl.Value.TrimEnd('/') + path;
 
@@ -290,7 +390,7 @@ static class Fair
         var payload = JsonSerializer.Serialize(body);
         Task.Run(async () =>
         {
-            JsonElement? root = null; string err = null;
+            JsonElement? root = null; string err = null, offline = null; int code = 0;
             try
             {
                 var resp = await http.PostAsync(Url(path), new StringContent(payload, Encoding.UTF8, "application/json"));
@@ -298,13 +398,16 @@ static class Fair
                 try { root = JsonDocument.Parse(text).RootElement.Clone(); } catch { }
                 if (!resp.IsSuccessStatusCode)
                 {
+                    // "banned: " is a marker the window checks (the server's reason stays as the server wrote it)
                     err = root?.TryGetProperty("why", out var w) == true ? "banned: " + w.GetString()
-                        : root?.TryGetProperty("error", out var e) == true ? e.GetString() : $"server error {(int)resp.StatusCode}";
+                        : root?.TryGetProperty("error", out var e) == true ? e.GetString() : null;
+                    if (err == null) code = (int)resp.StatusCode;
                     root = null;
                 }
             }
-            catch (Exception e) { err = "no connection to the Horse Fair (" + e.GetBaseException().Message + ")"; }
-            Runner.Main(() => done(root, err));
+            catch (Exception e) { offline = e.GetBaseException().Message; }
+            // texts of the mod are made on the game's thread (the language file is read there)
+            Runner.Main(() => done(root, offline != null ? NoConnection(offline) : code != 0 ? Tr.F("error.server", "server error {code}", ("code", code)) : err));
         });
     }
 
@@ -312,12 +415,14 @@ static class Fair
     {
         Task.Run(async () =>
         {
-            string text = null, err = null;
+            string text = null, offline = null;
             try { text = await http.GetStringAsync(Url(path)); }
-            catch (Exception e) { err = "no connection to the Horse Fair (" + e.GetBaseException().Message + ")"; }
-            Runner.Main(() => done(text, err));
+            catch (Exception e) { offline = e.GetBaseException().Message; }
+            Runner.Main(() => done(text, offline != null ? NoConnection(offline) : null));
         });
     }
+
+    static string NoConnection(string why) => Tr.F("error.connection", "no connection to the Horse Fair ({why})", ("why", why));
 
     static readonly System.Threading.SemaphoreSlim downloads = new(3);
 
@@ -329,7 +434,7 @@ static class Fair
         finally { downloads.Release(); }
     }
 
-    public static void List(Action<List<FairHorse>, string> done) => Get("/api/fair", (text, err) =>
+    public static void List(bool past, Action<List<FairHorse>, string> done) => Get(past ? "/api/fair?view=past" : "/api/fair", (text, err) =>
     {
         if (err != null) { done(null, err); return; }
         try
@@ -337,28 +442,32 @@ static class Fair
             using var doc = JsonDocument.Parse(text);
             done(JsonSerializer.Deserialize<List<FairHorse>>(doc.RootElement.GetProperty("horses").GetRawText()), null);
         }
-        catch (Exception e) { done(null, "the fair's answer was not understood: " + e.Message); }
+        catch (Exception e) { done(null, Tr.F("error.answer", "the fair's answer was not understood: {why}", ("why", e.Message))); }
     });
 
     public static void Mine(Action<List<MyListing>, string> done) => Post("/api/fair/mine", Who(), (root, err) =>
     {
-        if (root == null) { done(new(), err ?? "no answer from the Horse Fair"); return; }
+        if (root == null) { done(new(), err ?? Tr.T("error.noanswer", "no answer from the Horse Fair")); return; }
         try { done(JsonSerializer.Deserialize<List<MyListing>>(root.Value.GetProperty("horses").GetRawText()), null); }
-        catch (Exception e) { done(new(), "the fair's answer was not understood: " + e.Message); }
+        catch (Exception e) { done(new(), Tr.F("error.answer", "the fair's answer was not understood: {why}", ("why", e.Message))); }
     });
 
     /// <summary>Sends an exported horse to the fair. On success its files move out of the ferry folder.</summary>
-    public static void Sell(LocalHorse h, Action<string> done)
+    public static void Sell(LocalHorse h, string story, ChallengeSpec challenge, Action<string> done)
     {
         var body = Who();
+        if (!string.IsNullOrWhiteSpace(story)) body["story"] = story.Trim();
+        if (challenge != null && challenge.tasks.Count > 0) body["challenge"] = challenge;
         try
         {
             body["horse"] = File.ReadAllText(h.Json);
             body["png"] = Convert.ToBase64String(File.ReadAllBytes(h.Png));
         }
-        catch (Exception e) { done("can't read the horse's files: " + e.Message); return; }
+        catch (Exception e) { done(Tr.F("error.files", "can't read the horse's files: {why}", ("why", e.Message))); return; }
         var price = Price(h.Uuid);
         if (price != null) body["price"] = price.Value;
+        var rescue = RescueRecord(h.Uuid);
+        if (rescue != null) body["rescue"] = rescue;
         Post("/api/fair/list", body, (root, err) =>
         {
             if (err != null) { Plugin.L.LogWarning($"horse fair: {h.Name} not listed: {err}"); done(err); return; }
@@ -374,9 +483,81 @@ static class Fair
             catch (Exception e) { Plugin.L.LogWarning("horse fair: moving the files: " + e.Message); }
             Reload();
             Plugin.L.LogInfo($"horse fair: {h.Name} is at the fair ({id})");
-            done(null);
+            int fee = price != null ? Challenges.Fee(price.Value, Plugin.ExportFee.Value, "export") : 0;
+            done(fee > 0 ? $"fee:{fee}" : null);
         });
     }
+
+    static bool RescueInstalled()
+    {
+        try { return Directory.Exists(Path.Combine(BepInEx.Paths.PluginPath, "HoofprintRescue")); } catch { return false; }
+    }
+
+    /// <summary>The horse's rescue record from Hoofprint Rescue Horses' file for this save (null when it has none):
+    /// its story, whether the rescue is finished, and the goals – so a buyer with that mod can continue it.</summary>
+    public static Dictionary<string, object> RescueRecord(string uuid)
+    {
+        try
+        {
+            var save = Path.GetFileName((DataManager.currentSaveDirectory ?? "").TrimEnd('/', '\\'));
+            if (string.IsNullOrEmpty(save)) return null;
+            var f = Path.Combine(SavesRoot(), "Mods", "HoofprintRescue", save + ".json");
+            if (!File.Exists(f)) return null;
+            using var doc = JsonDocument.Parse(File.ReadAllText(f));
+            if (!doc.RootElement.TryGetProperty("Cases", out var cases) || cases.ValueKind != JsonValueKind.Array) return null;
+            foreach (var c in cases.EnumerateArray())
+            {
+                if (!c.TryGetProperty("Uuid", out var u) || u.GetString() != uuid) continue;
+                string St(string k) => c.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                int In(string k) => c.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : 0;
+                bool Bo(string k) => c.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.True;
+                var state = St("State");
+                if (state == "trader" || state == "start") return null;          // never really owned
+                if (Bo("RescuedElsewhere")) return new() { ["origin"] = St("Origin"), ["rescued"] = true, ["by"] = St("FromFair") ?? "" };
+                bool done = state == "done" || In("DoneRound") > 0;     // rescued, then exported ("lost" in the seller's save)
+                return new()
+                {
+                    ["origin"] = St("Origin"), ["rescued"] = done,
+                    ["settleDays"] = In("SettleDays"), ["rideTrust"] = In("RideTrust"), ["staffTrust"] = In("StaffTrust"),
+                    ["goalTrust"] = In("GoalTrust"), ["goalStrength"] = In("GoalStrength"), ["goalEndurance"] = In("GoalEndurance"),
+                    ["needTrail"] = Bo("NeedTrail") && !Bo("TrailDone"),
+                };
+            }
+        }
+        catch (Exception e) { Plugin.L.LogWarning("horse fair: rescue record: " + e.Message); }
+        return null;
+    }
+
+    /// <summary>Buyer side: a note for Hoofprint Rescue Horses, which turns the horse into a rescue horse once it is bought
+    /// at the ferry. Without that mod the horse is simply a normal horse.</summary>
+    static void RescueNote(string uuid, JsonElement r)
+    {
+        if (!RescueInstalled() || r.ValueKind != JsonValueKind.Object || !Guid.TryParse(uuid, out _)) return;
+        try
+        {
+            var dir = Path.Combine(SavesRoot(), "Mods", "HoofprintRescue", "incoming");
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, uuid + ".json"), r.GetRawText());
+            Plugin.L.LogInfo("horse fair: rescue story passed on to Hoofprint Rescue Horses");
+        }
+        catch (Exception e) { Plugin.L.LogWarning("horse fair: rescue note: " + e.Message); }
+    }
+
+    /// <summary>The game's data of an exported horse (for the challenge hints), or null.</summary>
+    public static HorseData ExportedData(string uuid)
+    {
+        try
+        {
+            var list = DataManager.i?.exportedHorses;
+            if (list != null)
+                for (int i = 0; i < list.Count; i++)
+                    if (list[i]?.horseData?.uuid == uuid) return list[i].horseData;
+        }
+        catch { }
+        return null;
+    }
+
+    public static int? PriceOf(string uuid) => Price(uuid);
 
     /// <summary>The horse's price at the ferry, as the game works it out (null when the game doesn't know the horse).</summary>
     static int? Price(string uuid)
@@ -406,24 +587,36 @@ static class Fair
             try
             {
                 var r = root.Value;
-                var uuid = r.GetProperty("uuid").GetString();
-                if (string.IsNullOrEmpty(uuid) || uuid.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || uuid.Contains(".."))
-                    throw new Exception("bad horse id");
-                var png = Convert.FromBase64String(r.GetProperty("png").GetString());
-                var json = r.GetProperty("horse").GetString();
+                string Str(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                var uuid = Str("uuid");
+                if (!Guid.TryParse(uuid, out _)) throw new Exception(Tr.T("error.badid", "bad horse id"));
+                if (OwnedNow(uuid)) throw new Exception(Tr.T("error.owned", "this horse is already on your farm"));
+                var png = Convert.FromBase64String(Str("png") ?? "");
+                var json = Str("horse");
                 var why = Unsafe(json, png, uuid);
-                if (why != null) throw new Exception("the horse file was refused for safety (" + why + ")");
+                if (why != null) throw new Exception(Tr.F("error.unsafe", "the horse file was refused for safety ({why})", ("why", why)));
+                // what comes with it – read before anything is written
+                ChallengeSpec chal = null;
+                if (r.TryGetProperty("challenge", out var ch) && ch.ValueKind == JsonValueKind.Object)
+                    chal = Challenges.Valid(JsonSerializer.Deserialize<ChallengeSpec>(ch.GetRawText()));
+                var pend = new Pending
+                {
+                    FairId = f.id, Farm = Str("farm") ?? f.farm, Story = Str("story"), Challenge = chal,
+                    Rescue = r.TryGetProperty("rescue", out var rs2) && rs2.ValueKind == JsonValueKind.Object,
+                };
                 var dir = HorsesDir();
                 Directory.CreateDirectory(dir);
                 File.WriteAllBytes(Path.Combine(dir, uuid + ".png"), png);
                 File.WriteAllText(Path.Combine(dir, uuid + ".json"), json);
+                if (r.TryGetProperty("rescue", out var resc)) RescueNote(uuid, resc);
                 if (!State.Received.Contains(uuid)) State.Received.Add(uuid);
+                State.Pending[uuid] = pend;
                 SaveState();
                 Reload();
                 Plugin.L.LogInfo($"horse fair: took {f.name} ({f.id})");
                 done(null);
             }
-            catch (Exception e) { done("the horse could not be saved: " + e.Message); }
+            catch (Exception e) { done(Tr.F("error.notsaved", "the horse could not be saved: {why}", ("why", e.Message))); }
         });
     }
 
@@ -459,6 +652,41 @@ static class Fair
         return null;
     }
 
+    /// <summary>Tells the fair how the challenge went (done / failed), so the seller and others can see it.</summary>
+    public static void Result(string fairId, string result, Action<string> done)
+    {
+        var body = Who();
+        body["id"] = fairId; body["result"] = result;
+        Post("/api/fair/result", body, (root, err) => done(err));
+    }
+
+    /// <summary>Reports a story or a whole horse (picture, name) that isn't OK – the admin looks at it; after reports
+    /// from a few different players it is hidden until then.</summary>
+    public static void Report(string fairId, string kind, Action<string> done)
+    {
+        var body = Who();
+        body["id"] = fairId; body["kind"] = kind;
+        Post("/api/fair/report", body, (root, err) => done(err));
+    }
+
+    static bool OwnedNow(string uuid)
+    {
+        try
+        {
+            var list = DataManager.i?.data?.GetListOfAllHorsesCurrentlyOwned();
+            if (list != null) for (int i = 0; i < list.Count; i++) if (list[i]?.uuid == uuid) return true;
+        }
+        catch { }
+        return false;
+    }
+
+    /// <summary>Is this horse of ours still waiting in the mod's folder (e.g. the admin took it off the fair)?</summary>
+    public static bool StillAway(string fairId)
+    {
+        var uuid = State.Sent.FirstOrDefault(kv => kv.Value == fairId).Key;
+        return uuid != null && File.Exists(Path.Combine(AwayDir, uuid + ".json"));
+    }
+
     /// <summary>Takes an own horse back from the fair (not taken yet): its files come back to the ferry folder.</summary>
     public static void Withdraw(MyListing m, Action<string> done)
     {
@@ -467,7 +695,7 @@ static class Fair
         Post("/api/fair/withdraw", body, (root, err) =>
         {
             var uuid = State.Sent.FirstOrDefault(kv => kv.Value == m.id).Key;
-            if (err != null && !m.expired) { done(err); return; }
+            if (err != null && !m.expired && !m.removed) { done(err); return; }
             if (uuid != null)
             {
                 try

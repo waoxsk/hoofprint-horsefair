@@ -1,0 +1,20 @@
+button = The Horse Fair button at the ferry
+window = The Horse Fair window: title and tabs
+buy = Tab "Horses for sale" and "Past horses": the list of horses at the fair
+search = The search box above the list
+filter = Filter and sort buttons above the list (short!)
+gender = Horse genders (shown under the horse's name)
+details = The box with a horse's story and challenge (button "Story & challenge" / "Read its story")
+mine = Tab "My fair horses": horses bought from the fair, with their challenges
+sell = Tab "Sell my horses": send your exported horses to the fair. KEEP the meaning of sell.warning: bad words mean an AUTOMATIC BAN
+form = The form for the story and the challenge of a horse you sell
+task = Challenge tasks in the form (name, then the grey hint). "…" is where the number goes - the number is set with buttons next to it
+hint = How hard the challenge numbers are (small grey words in the form)
+chal = One challenge task as the buyer sees it ({n} = a number)
+progress = Progress of a task ("12/20" style)
+why = Why a challenge failed (shown after "failed –" / "not completed –")
+toast = Short messages at the bottom of the screen
+note = Lines the mod writes into the horse's notes (stay in the language they were written in)
+journal = The challenge log (F11 key by default)
+error = Error messages ({why} is a technical reason, mostly English)
+fair = Rescue Horses story titles (use the same titles as your Rescue Horses translation, origin.<id>.title)

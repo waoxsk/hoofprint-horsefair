@@ -52,26 +52,34 @@ static class Png
     public static (int w, int h, byte[] rgba) Decode(byte[] b, string path = "image")
     {
         if (b.Length < 8 || b[0] != 0x89 || b[1] != (byte)'P') throw new InvalidDataException("not a PNG: " + path);
+        // pictures come from the internet: every chunk is checked, so a hand-made file can't hang or overload the game
         int w = 0, h = 0, type = 0;
+        bool first = true, end = false;
         var idat = new MemoryStream();
-        int p = 8;
-        while (p + 8 <= b.Length)
+        long p = 8;
+        while (p + 12 <= b.Length)
         {
-            int len = (b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3];
-            string t = System.Text.Encoding.ASCII.GetString(b, p + 4, 4);
-            int d = p + 8;
+            long len = (uint)BE(b, (int)p);
+            if (len > b.Length - p - 12) throw new InvalidDataException("broken PNG chunk: " + path);
+            string t = System.Text.Encoding.ASCII.GetString(b, (int)p + 4, 4);
+            int d = (int)p + 8;
+            if (first != (t == "IHDR")) throw new InvalidDataException("PNG must start with one IHDR: " + path);
+            first = false;
             if (t == "IHDR")
             {
+                if (len != 13) throw new InvalidDataException("bad IHDR: " + path);
                 w = BE(b, d); h = BE(b, d + 4);
+                if (w < 1 || h < 1 || w > 4096 || h > 4096) throw new InvalidDataException("PNG too big: " + path);
                 if (b[d + 8] != 8) throw new InvalidDataException("only 8-bit PNG: " + path);
                 type = b[d + 9];
                 if (b[d + 12] != 0) throw new InvalidDataException("interlaced PNG: " + path);
                 if (type != 2 && type != 6) throw new InvalidDataException("PNG must be RGB or RGBA: " + path);
             }
-            else if (t == "IDAT") idat.Write(b, d, len);
-            else if (t == "IEND") break;
+            else if (t == "IDAT") idat.Write(b, d, (int)len);
+            else if (t == "IEND") { end = true; break; }
             p = d + len + 4;
         }
+        if (!end || w == 0) throw new InvalidDataException("incomplete PNG: " + path);
         int bpp = type == 6 ? 4 : 3, stride = w * bpp;
         var raw = new byte[(stride + 1) * h];
         idat.Position = 0;
@@ -79,6 +87,7 @@ static class Png
         {
             int got = 0, n;
             while (got < raw.Length && (n = z.Read(raw, got, raw.Length - got)) > 0) got += n;
+            if (got < raw.Length) throw new InvalidDataException("PNG data too short: " + path);
         }
         var cur = new byte[stride];
         var prev = new byte[stride];

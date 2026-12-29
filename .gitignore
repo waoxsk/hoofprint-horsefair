@@ -20,3 +20,15 @@ __pycache__/
 !release/*.jpg
 folder_name/
 release/
+# 2026-12-29: translations are source; local backups, documents and screenshots stay out
+backups/
+*.pre[0-9]*
+*.pre-*
+*-backup/
+*.pdf
+*.asice
+screenshot*.jpg
+server-dev/
+testserver/
+release/HoofprintEstonian-1.1.0.zip
+release/20[0-9][0-9]-*.jpg
