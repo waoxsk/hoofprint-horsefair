@@ -1,4 +1,4 @@
-HOOFPRINT HORSE FAIR 0.11.0 (beta)
+HOOFPRINT HORSE FAIR 0.11.1 (beta)
 The International Horse Fair - share horses with players around the world
 for Horses of Hoofprint Bay
 Website: https://farm.hobbyfarmers.eu/fair
@@ -97,7 +97,7 @@ INSTALLATION - WINDOWS
      ...\Horses of Hoofprint Bay\BepInEx\plugins\HoofprintHorseFair\HoofprintHorseFair.dll
    (Steam: right-click the game > Manage > Browse local files)
 3. Start the game. The BepInEx console should show:
-     Hoofprint Horse Fair v0.11.0 loaded
+     Hoofprint Horse Fair v0.11.1 loaded
 4. Go to town, click the ferry: the "Horse Fair" button is above
    "Export Horse".
 
@@ -163,7 +163,7 @@ After the first start a config file is created:
 TROUBLESHOOTING
 ---------------
 - No "Horse Fair" button: check the BepInEx console for
-  "Hoofprint Horse Fair v0.11.0 loaded" and for lines with "horse fair".
+  "Hoofprint Horse Fair v0.11.1 loaded" and for lines with "horse fair".
 - "no connection to the Horse Fair": check your internet connection;
   the game keeps working normally.
 - A horse is missing under "Sell my horses": restart the game once
@@ -196,6 +196,11 @@ the language you play in at that moment.
 
 CHANGELOG
 ---------
+0.11.1 Fixed: challenges "get 1st-3rd place" could count a place that was
+       too good (e.g. 1st when the results showed 6th). The place is now
+       read when you press OK on the competition results, and each ride
+       counts once.
+       Update by overwriting the old files.
 0.11.0 - The mod now speaks every language of the game (AI-assisted,
          corrections welcome): the fair window, the horses for sale, the
          stories and challenges, selling, the F11 log and the notes.

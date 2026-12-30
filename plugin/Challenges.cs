@@ -710,10 +710,27 @@ static class Challenges
             else if (!competition) Bump(h.uuid, "train", false);
         });
 
+        // The place is only final when the results table is shown (other riders, penalties); at RideDone it could come
+        // out too good (1st instead of 6th), and the game calls RideDone twice. So RideDone only notes our result and
+        // the place is worked out when the player presses OK on the results.
+        static CompetitionResult pending;
+        static Course pendingCourse;
+
         [HarmonyPostfix, HarmonyPatch(typeof(CompetitionResult), nameof(CompetitionResult.RideDone))]
         static void RideDone(CompetitionResult __instance, Course __0) => Safe("competition", () =>
         {
-            var mine = __instance;
+            if (__instance == null || string.IsNullOrEmpty(__instance.horseUuid)) return;
+            if (Running(__instance.horseUuid)?.Tasks.Any(x => x.type == "place") != true) return;
+            pending = __instance;
+            pendingCourse = __0;
+        });
+
+        [HarmonyPrefix, HarmonyPatch(typeof(Sidescroller), nameof(Sidescroller.ContinueAfterCompetitionResult))]
+        static void ResultsClosed() => Safe("competition", () =>
+        {
+            var mine = pending;
+            var __0 = pendingCourse;
+            pending = null; pendingCourse = null;
             if (mine == null || string.IsNullOrEmpty(mine.horseUuid) || mine.eliminated) return;
             var t = Running(mine.horseUuid);
             var task = t?.Tasks.FirstOrDefault(x => x.type == "place");
@@ -722,13 +739,7 @@ static class Challenges
             var list = DataManager.i?.competitionResults;
             if (list != null)
                 for (int i = 0; i < list.Count; i++)
-                {
-                    var x = list[i];
-                    if (x == null) continue;
-                    bool me = x.Pointer == mine.Pointer;
-                    if (!string.IsNullOrEmpty(x.horseUuid) && !(x.hasRidden || me)) continue;   // not ridden yet
-                    all.Add(x);
-                }
+                    if (list[i] != null) all.Add(list[i]);
             if (!all.Any(x => x.Pointer == mine.Pointer)) all.Add(mine);
             // the game's own order of results (its comparison), best first
             all.Sort((a, b) => a.CompareTo(b));
